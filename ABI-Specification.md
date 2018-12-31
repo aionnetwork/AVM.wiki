@@ -1,54 +1,46 @@
 While AVM applications don't need to use the ABI, it is provided as a convenience for invoking methods within a specific DApp instance in a type-safe way.
 
-Note that this description is implemented here:  [ABIEncoder](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIEncoder.java) and [ABIDecoder](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIDecoder.java) (note that these are made to be called from inside, or outside, of a DApp so the entry-points are duplicated).
+Note that the low-level details of the serialized representation are found in the [ABICodec](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABICodec.java) class but the higher-level logic to meaningfully interact with the ABI is found in [ABIEncoder](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIEncoder.java) and [ABIDecoder](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIDecoder.java) (note that these are made to be called from inside, or outside, of a DApp so the entry-points are duplicated).
 
 ## Data types
 
-The ABI describes how method names and data types (as either method arguments or return values) are encoded.  The ABI supports the following data types (symbol shown is used in the encoding scheme to follow):
+The ABI describes how method names and data types (as either method arguments or return values) are encoded.  The ABI supports the following data types (although, if looking at [ABIToken](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIToken.java), you will realize that they aren't organized this way)
 
-| Type  | Symbol | Array Dimensions |
-|-------|--------|------------------|
-| byte       | B | 1, 2             |
-| boolean    | Z | 1, 2             |
-| char       | C | 1, 2             |
-| short      | S | 1, 2             |
-| int        | I | 1, 2             |
-| float      | F | 1, 2             |
-| long       | L | 1, 2             |
-| double     | D | 1, 2             |
-| Address    | A | (none)           |
-| String     | T | 1                |
+| Type    | Array Dimensions |
+|---------|------------------|
+| byte    | 1, 2             |
+| boolean | 1, 2             |
+| char    | 1, 2             |
+| short   | 1, 2             |
+| int     | 1, 2             |
+| float   | 1, 2             |
+| long    | 1, 2             |
+| double  | 1, 2             |
+| Address | 1                |
+| String  | 1                |
 
 ## Data encoding scheme
 
-A 1D array is described as, **[XN]**, where X is symbol of the element type and N is the number of elements of the array. For example, *[I5]* denotes an 5-element int type array.
+The encoding approach is based on the assumption that all data going through the ABI is a list of any of the supported types.  The encoded format is a binary stream, in which each element of the stream is encoded in-order (note that an empty binary stream is equivalent to an empty object list).
 
-A 2D array can be described as, **[[XM]N]**, where X is symbol of the element type, M the number of elements in a row and N the number of rows. For example, *[[D12]3]* is a 12*3 2D array of double type elements.
+Each element of the list starts with a type token (each 1 byte long, see [ABIToken](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/src/org/aion/avm/api/ABIToken.java) for details), followed by a length (only in cases where length matters, encoded as a big-endian `short`), followed by the data (of either a fixed-size or one influenced by the length, depending on the type token).
 
-Note that the `String` type is directly supported. A String is described using the symbol "T" and in a similar way to an array: **[TN]** where N is the number of characters in the String. 
+There are also 2 special _modifier_ tokens:  `ARRAY` and `NULL`.  `ARRAY` must come before the type it describes, followed by the array length.  `NULL` must come before the type it describes or an `ARRAY` (yes, this means that the type of null value is encoded).  Note that primitive arrays are handled as their own types, meaning that `ARRAY` always refers to a reference type (`String`, `Address`, or a primitive array).  `NULL` can similarly only be applied to reference types (there is no such thing as a "null" primitive).  In the case where a null array is required, `NULL` **must** come before `ARRAY`.
 
-1D String array is described in a similar way to that of a 2D char array; **[[T]N] (m<sub>1</sub>)(m<sub>2</sub>)...(m<sub>N</sub>)** where N is the number of Strings in the array and **m<sub>x</sub>** is the number of characters of the **x<sup>th</sup>** String. Note that 2D String array is not supported.
+For greater details regarding how this encoding works, the [ABICodec unit tests](https://github.com/aionnetwork/AVM/blob/master/org.aion.avm.rt/test/org/aion/avm/api/ABICodecTest.java) show the physical encoding details of various types.
 
-Method invocations require a name, **arguments descriptor**, and argument data. The descriptor denotes all argument types in the contract call. It is concatenated type symbols in the argument order and then wrapped with an angle bracket "<>". The name and arguments descriptor are encoded in UTF-8, followed by the arguments values, in the same order as in the descriptor and in the raw data form, big-endian byte order.
+Regarding the _length_ field included for some types:  this refers to the number of elements in the data type, but what those elements are does depend on the type:  primitives arrays are the number of primitive elements (stored inline, as a stream of the raw data), reference arrays are the number of elements encoded (stored as a sequence of encoded elements, each with their own type token - as they can be null), and `STRING` length is the number of bytes required to contain the UTF-8 encoding of the string (number of **bytes**, not **characters**).
+
+Method invocations are like any other object list except that the first element **must** be the name of the method.  This is also why null values have type:  Method invocations require argument types for correct method binding.
 
 #### Example
 To send the arguments {123, -1, "hello"} of a Java method,
 
-`public static void method(Integer i, byte b, String s)`
+`public static void method(int i, byte b, String s)`
 
-Encoding this via `ABIEncoder.encodeMethodArguments("method", 123, (byte)-1, "hello")` yields a result of `0x6d6574686f643c49425b54355d3e0000007bff68656c6c6f` which breaks down into the following fragments:
+Encoding this via `ABIEncoder.encodeMethodArguments("method", 123, (byte)-1, "hello")` yields a result of `0x2100066d6574686f64050000007b01ff21000568656c6c6f` which breaks down into the following fragments:
 
-* `0x6d6574686f64` - UTF-8 encoding of `method` (the method name)
-* `0x3c49425b54355d3e` - UTF-8 encoding of `<IB[T5]>`, the arguments descriptor
-* `0x0000007b` - big-endian serialization of 4-byte integer value `123`
-* `0xff` - `-1` encoded as a byte
-* `0x68656c6c6f` - UTF-8 encoding of `hello`
-
-Note that there is no need for null-termination or sizing within the data stream as the arguments descriptor encodes all of this sizing data precisely.
-
-### Jagged Array Support
-Java 2D array can be a jagged one (or so-called ragged array), that each element as a 1D array, can be of different dimensions or sizes. This is unlike the C-styled arrays that are always in a rectangular size.
-
-**[[X]N] (m<sub>1</sub>)(m<sub>2</sub>)...(m<sub>N</sub>)**
-
-Above descriptor is to describe a jagged array. X is the symbol of the elementary type, N the number of 1D arrays and m<sub>1</sub>, m<sub>2</sub>, ..., m<sub>N</sub> the dimension of each of the 1D array. Note that each one of them is required.
+* `0x2100066d6574686f64` - `STRING` token, length (6), UTF-8 encoding of `method` (the method name)
+* `0x050000007b` - `INT` token, big-endian serialization of 4-byte integer value `123`
+* `0x01ff` - `BYTE` token, `-1` encoded as a byte
+* `0x21000568656c6c6f` - `STRING` token, length (5), UTF-8 encoding of `hello`
