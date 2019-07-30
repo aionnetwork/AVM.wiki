@@ -18,6 +18,9 @@ The ABI describes how method names and data types (as either method arguments or
 | double  | 1, 2             |
 | Address | 1                |
 | String  | 1                |
+| BigInteger*  | 1                |
+
+*Note that BigInteger is supported from version 1.
 
 ## Data encoding scheme
 
